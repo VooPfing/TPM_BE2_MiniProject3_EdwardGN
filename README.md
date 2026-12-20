@@ -1,56 +1,58 @@
-# Assignment Reminder API
+# Assignment Reminder API (Week 3)
 
-REST API untuk mencatat tugas kuliah beserta mata kuliahnya, dibuat untuk Mini Project 2 TPM BNCC Back End. Proyek ini melanjutkan website Assignment Reminder dari Mini Project 1: data yang dulu disimpan di array browser sekarang disimpan di database MySQL lewat API.
+REST API untuk mencatat tugas kuliah, dibuat untuk Mini Project 3 TPM BNCC Back End. Proyek ini melanjutkan API week 2 dengan tiga fitur baru:
 
-**Tech stack:** Node.js, Express.js 5, MySQL, Prisma ORM 7, Zod (validasi), CORS. Frontend memakai HTML, CSS, dan JavaScript (ES modules) dengan `fetch` + `async/await`.
+- **Autentikasi dan otorisasi** dengan JWT: register, login, route yang dilindungi, dan kepemilikan data (setiap user hanya bisa mengubah atau menghapus tugas miliknya sendiri).
+- **Upload gambar** dengan Multer: setiap tugas bisa punya satu gambar, disimpan di disk server.
+- **Welcome email otomatis** dengan Nodemailer dan Mailtrap Sandbox, dikirim setelah register.
+
+**Tech stack:** Node.js, Express.js 5, MySQL, Prisma ORM 7, Zod, bcrypt, jsonwebtoken, express-rate-limit, Multer, Nodemailer.
 
 ---
 
 ## Daftar isi
 
-1. [Gambaran besar](#gambaran-besar)
-2. [Struktur database](#struktur-database)
-3. [Struktur folder](#struktur-folder)
-4. [Alur satu request](#alur-satu-request)
-5. [Cara menjalankan](#cara-menjalankan)
-6. [Daftar endpoint](#daftar-endpoint)
-7. [Format response dan status code](#format-response-dan-status-code)
-8. [Testing dengan Postman](#testing-dengan-postman)
-9. [Frontend](#frontend)
-
----
-
-## Gambaran besar
-
-```
-┌──────────────┐   request (fetch)   ┌──────────────┐    Prisma    ┌──────────────┐
-│   Frontend   │ ──────────────────► │   Backend    │ ───────────► │    MySQL     │
-│  (browser)   │ ◄────────────────── │  (Express)   │ ◄─────────── │  (database)  │
-└──────────────┘    response JSON    └──────────────┘              └──────────────┘
-```
-
-Browser tidak bisa mengakses database secara langsung. Frontend mengirim request ke backend, backend memvalidasi request itu, mengambil atau menyimpan data lewat Prisma, lalu membalas dengan JSON.
+1. [Struktur database](#struktur-database)
+2. [Struktur folder](#struktur-folder)
+3. [Cara menjalankan](#cara-menjalankan)
+4. [Alur autentikasi](#alur-autentikasi)
+5. [Daftar endpoint](#daftar-endpoint)
+6. [Upload gambar](#upload-gambar)
+7. [Welcome email](#welcome-email)
+8. [Format response dan status code](#format-response-dan-status-code)
+9. [Testing dengan Postman](#testing-dengan-postman)
 
 ---
 
 ## Struktur database
 
-Ada dua model dengan relasi **one-to-many (1:N)**: satu mata kuliah (`Course`) punya banyak tugas (`Assignment`).
+Ada tiga model dengan dua relasi **one-to-many (1:N)**:
 
 ```
-Course                         Assignment
-├── id (PK)                    ├── id (PK)
-├── name (unique)              ├── title
-├── createdAt                  ├── deadline
-└── assignments ──── 1 : N ──► ├── hours
-                               ├── courseId (FK → Course.id)
-                               ├── createdAt
-                               └── updatedAt
+User                         Assignment                     Course
+├── id (PK)                  ├── id (PK)                    ├── id (PK)
+├── name                     ├── title                      ├── name (unique)
+├── email (unique)           ├── deadline                   ├── createdAt
+├── password (hash)          ├── hours                      └── assignments
+├── createdAt                ├── image (boleh kosong)
+└── assignments ── 1 : N ──► ├── userId   (FK → User.id)  ◄── 1 : N ──┘
+                             ├── courseId (FK → Course.id)
+                             ├── createdAt
+                             └── updatedAt
 ```
 
-- `name` pada Course bersifat `@unique`, jadi tidak boleh ada dua mata kuliah dengan nama sama.
-- `onDelete: Cascade`: kalau sebuah course dihapus, semua assignment miliknya ikut terhapus.
-- Seed mengisi **5 course** dan **21 assignment** sebagai data awal.
+- Satu **User** memiliki banyak **Assignment**. Pemilik inilah yang boleh mengubah dan menghapus assignment tersebut.
+- Satu **Course** berisi banyak **Assignment**. Course bersifat milik bersama.
+- `password` disimpan sebagai **hash bcrypt**, tidak pernah sebagai teks asli.
+- `image` berisi **nama file** gambar. File-nya sendiri disimpan di folder `uploads/`.
+- `onDelete: Cascade`: menghapus user atau course ikut menghapus assignment-nya.
+
+Seed mengisi **2 user**, **5 course**, dan **21 assignment** (pemiliknya bergantian antara kedua user).
+
+| Email              | Password    |
+| ------------------ | ----------- |
+| edward@example.com | password123 |
+| jojo@example.com   | password123 |
 
 ---
 
@@ -58,64 +60,45 @@ Course                         Assignment
 
 ```
 ├── prisma/
-│   ├── schema.prisma            ← rancangan tabel
-│   ├── migrations/              ← riwayat perubahan tabel (dibuat prisma migrate)
-│   └── seed.js                  ← pengisi data dummy
+│   ├── schema.prisma
+│   ├── migrations/
+│   └── seed.js
 ├── src/
 │   ├── config/
-│   │   └── app.config.js        ← membaca PORT dari .env
+│   │   ├── app.config.js
+│   │   ├── multer.js            ← lokasi simpan, nama file, jenis dan ukuran file
+│   │   └── mailer.js            ← koneksi SMTP Mailtrap + fungsi welcome email
 │   ├── controllers/
+│   │   ├── authController.js    ← register, login, me
 │   │   ├── courseController.js
-│   │   └── assignmentController.js   ← logika setiap endpoint
+│   │   └── assignmentController.js   ← termasuk cek ownership dan upload gambar
 │   ├── routes/
-│   │   ├── index.js             ← pintu masuk semua route /api
+│   │   ├── index.js
+│   │   ├── authRoutes.js
 │   │   ├── courseRoutes.js
-│   │   └── assignmentRoutes.js  ← daftar URL, method, dan middleware
+│   │   └── assignmentRoutes.js
 │   ├── middlewares/
-│   │   ├── errorHandler.js      ← penangkap semua error + 404 route
-│   │   └── validator.js         ← validasi ID dan body
-│   ├── validations/
-│   │   ├── courseValidation.js
-│   │   └── assignmentValidation.js   ← aturan input (schema Zod)
+│   │   ├── authMiddleware.js    ← validasi JWT (401 kalau token hilang, tidak sah, atau kedaluwarsa)
+│   │   ├── upload.js            ← menjalankan Multer dan menerjemahkan error-nya
+│   │   ├── rateLimiter.js       ← membatasi percobaan login/register
+│   │   ├── validator.js         ← validasi id dan body dengan Zod
+│   │   └── errorHandler.js
+│   ├── validations/             ← schema Zod
 │   └── utils/
-│       ├── prismaClient.js      ← koneksi Prisma ke MySQL (satu untuk seluruh app)
-│       ├── appError.js          ← error yang membawa status code
-│       └── response.js          ← format response yang seragam
-├── frontend/                    ← website Mini Project 1 yang sudah memakai fetch
-├── app.js                       ← menyusun aplikasi Express (middleware + routes)
-├── server.js                    ← menyalakan server
-├── prisma.config.ts             ← pengaturan Prisma CLI (schema, migrations, seed, URL database)
-├── postman_collection.json      ← kumpulan request untuk testing
-├── .env.example                 ← contoh isi .env
+│       ├── prismaClient.js
+│       ├── appError.js
+│       ├── response.js
+│       └── fileHelper.js        ← menghapus file di uploads/
+├── uploads/                     ← gambar yang diunggah (isinya tidak ikut ke Git)
+│   └── .gitkeep
+├── postman/                     ← file contoh untuk tes upload di Postman
+├── app.js
+├── server.js
+├── prisma.config.ts
+├── postman_collection.json
+├── .env.example
 └── package.json
 ```
-
-Pembagian tugasnya mengikuti pola MVC:
-
-- **routes** menjawab "URL ini dikerjakan oleh fungsi apa?"
-- **middlewares** menjawab "Request ini boleh lanjut atau tidak?"
-- **controllers** menjawab "Apa yang harus dikerjakan?"
-- **utils** berisi alat bantu yang dipakai banyak file.
-
----
-
-## Alur satu request
-
-Contoh: menambah tugas lewat `POST /api/assignments`.
-
-```
-1. app.js                    cors() mengizinkan request dari frontend
-                             express.json() mengubah body JSON menjadi req.body
-2. routes/index.js           URL diawali /assignments → assignmentRoutes
-3. routes/assignmentRoutes   POST / → validateBody(assignmentSchema) → createAssignment
-4. middlewares/validator     body dicek dengan schema Zod
-                             ├─ tidak valid → langsung balas 400, controller tidak dijalankan
-                             └─ valid → next()
-5. controllers/assignment    cek courseId benar-benar ada, lalu prisma.assignment.create()
-6. utils/response            sendSuccess() membalas 201 + JSON
-```
-
-Kalau terjadi masalah di dalam controller (misalnya data tidak ditemukan), controller melempar `AppError`. Error itu masuk ke `catch`, diteruskan dengan `next(error)`, lalu dibalas oleh `errorHandler` dengan status code yang sesuai.
 
 ---
 
@@ -123,12 +106,13 @@ Kalau terjadi masalah di dalam controller (misalnya data tidak ditemukan), contr
 
 ### Prasyarat
 
-- Node.js **20.19 atau lebih baru**
-- MySQL yang sedang berjalan (misalnya lewat MAMP, XAMPP, atau Homebrew)
+- Node.js 20.19 atau lebih baru
+- MySQL yang sedang berjalan (misalnya MAMP, XAMPP, atau Homebrew)
+- Akun [Mailtrap](https://mailtrap.io) (gratis) untuk Email Sandbox
 
 ### Langkah
 
-**1. Clone dan install**
+**1. Install**
 
 ```bash
 git clone <url-repo-ini>
@@ -136,25 +120,20 @@ cd <nama-folder-repo>
 npm install
 ```
 
-`npm install` juga otomatis menjalankan `prisma generate` untuk membuat Prisma Client di folder `generated/`.
-
 **2. Buat file `.env`**
 
 ```bash
 cp .env.example .env
 ```
 
-Lalu sesuaikan isinya dengan MySQL di laptopmu. Contoh untuk MAMP (port 8889, user dan password `root`):
+Lalu isi sesuai laptopmu:
 
-```
-DATABASE_URL="mysql://root:root@localhost:8889/assignment_reminder"
-DATABASE_HOST="localhost"
-DATABASE_PORT=8889
-DATABASE_USER="root"
-DATABASE_PASSWORD="root"
-DATABASE_NAME="assignment_reminder"
-PORT=3000
-```
+- **Database:** sesuaikan host, port, user, password, dan nama database MySQL. Contoh untuk MAMP: port `8889`, user dan password `root`.
+- **`JWT_SECRET`:** isi dengan teks acak yang panjang. Contoh cara membuatnya:
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+- **Mailtrap:** buka Mailtrap, masuk ke **Sandboxes**, buka inbox-mu, lalu salin **Host, Port, Username, Password** dari tab **Integration → SMTP** ke `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`.
 
 **3. Buat tabel dan isi data awal**
 
@@ -164,147 +143,185 @@ npx prisma generate
 npx prisma db seed
 ```
 
-- `migrate dev` membuat database dan tabel sesuai `prisma/migrations`.
-- `generate` membuat ulang Prisma Client (di Prisma 7 tidak lagi otomatis setelah migrate).
-- `db seed` mengisi 5 course dan 21 assignment.
-
 **4. Jalankan server**
 
 ```bash
 npm run dev
 ```
 
-Server berjalan di `http://localhost:3000`. Buka alamat itu di browser, dan harusnya muncul:
+Server berjalan di `http://localhost:3000`.
 
-```json
-{
-  "success": true,
-  "message": "Assignment Reminder API is running",
-  "data": null
-}
+---
+
+## Alur autentikasi
+
+```
+1. POST /api/auth/register   → akun dibuat, password di-hash, welcome email dikirim
+2. POST /api/auth/login      → server membalas JWT token (berlaku 1 jam)
+3. Request ke route yang dilindungi membawa header:
+       Authorization: Bearer <token>
+4. authMiddleware memeriksa token:
+       tidak ada / bukan "Bearer"  → 401 Token is missing
+       tanda tangan tidak cocok    → 401 Token is invalid
+       sudah lewat masa berlaku    → 401 Token has expired
+       sah                         → req.user diisi, lanjut ke controller
+5. Untuk mengubah/menghapus assignment, controller mengecek pemiliknya:
+       bukan pemilik               → 403 Forbidden
 ```
 
-**5. Jalankan frontend**
-
-Buka `frontend/index.html` dengan **Live Server** di VS Code (klik kanan → _Open with Live Server_). Jangan dibuka dengan double-click, karena browser memblokir ES modules dari alamat `file://`.
+- **Rate limiting:** `/api/auth/register` dan `/api/auth/login` hanya menerima **10 percobaan gagal per IP dalam 15 menit**. Percobaan berikutnya dibalas `429 Too Many Requests`. Request yang berhasil tidak dihitung.
+- **Pemilik diambil dari token**, bukan dari body. Field `userId` yang dikirim di body diabaikan.
+- Pesan error login **sama** untuk email yang tidak terdaftar dan password yang salah, supaya tidak membocorkan email mana yang terdaftar.
 
 ---
 
 ## Daftar endpoint
 
-Base URL: `http://localhost:3000/api`
+Base URL: `http://localhost:3000/api`. Kolom **Auth**: 🔓 publik, 🔒 wajib token, 👤 wajib token dan harus pemilik data.
+
+### Auth
+
+| Method | Endpoint         | Auth | Keterangan                              | Sukses |
+| ------ | ---------------- | ---- | --------------------------------------- | ------ |
+| POST   | `/auth/register` | 🔓   | Daftar akun, lalu welcome email dikirim | 201    |
+| POST   | `/auth/login`    | 🔓   | Login, mendapat token                   | 200    |
+| GET    | `/auth/me`       | 🔒   | Data user pemilik token                 | 200    |
+
+Body register:
+
+```json
+{ "name": "Budi", "email": "budi@example.com", "password": "password123" }
+```
+
+Body login:
+
+```json
+{ "email": "budi@example.com", "password": "password123" }
+```
 
 ### Courses
 
-| Method | Endpoint       | Keterangan                                  | Body                              | Sukses |
-| ------ | -------------- | ------------------------------------------- | --------------------------------- | ------ |
-| GET    | `/courses`     | Semua course + jumlah assignment-nya        | -                                 | 200    |
-| GET    | `/courses/:id` | Satu course + daftar assignment-nya         | -                                 | 200    |
-| POST   | `/courses`     | Tambah course                               | `{ "name": "Data Structures" }`   | 201    |
-| PUT    | `/courses/:id` | Ubah course                                 | `{ "name": "Data Structures 2" }` | 200    |
-| DELETE | `/courses/:id` | Hapus course (assignment-nya ikut terhapus) | -                                 | 204    |
+| Method | Endpoint       | Auth | Keterangan                                  | Sukses |
+| ------ | -------------- | ---- | ------------------------------------------- | ------ |
+| GET    | `/courses`     | 🔓   | Semua course + jumlah assignment            | 200    |
+| GET    | `/courses/:id` | 🔓   | Satu course + daftar assignment             | 200    |
+| POST   | `/courses`     | 🔒   | Tambah course                               | 201    |
+| PUT    | `/courses/:id` | 🔒   | Ubah course                                 | 200    |
+| DELETE | `/courses/:id` | 🔒   | Hapus course (assignment-nya ikut terhapus) | 204    |
 
 ### Assignments
 
-| Method | Endpoint                  | Keterangan                                            | Body                  | Sukses |
-| ------ | ------------------------- | ----------------------------------------------------- | --------------------- | ------ |
-| GET    | `/assignments`            | Semua assignment + course-nya, urut deadline terdekat | -                     | 200    |
-| GET    | `/assignments?courseId=2` | Assignment milik satu course saja                     | -                     | 200    |
-| GET    | `/assignments/:id`        | Satu assignment                                       | -                     | 200    |
-| POST   | `/assignments`            | Tambah assignment                                     | lihat contoh di bawah | 201    |
-| PUT    | `/assignments/:id`        | Ganti seluruh data (keempat field wajib)              | lihat contoh di bawah | 200    |
-| PATCH  | `/assignments/:id`        | Ubah sebagian data                                    | `{ "hours": 5 }`      | 200    |
-| DELETE | `/assignments/:id`        | Hapus assignment                                      | -                     | 204    |
+| Method | Endpoint                  | Auth | Keterangan                                    | Sukses |
+| ------ | ------------------------- | ---- | --------------------------------------------- | ------ |
+| GET    | `/assignments`            | 🔓   | Semua assignment + course dan pemiliknya      | 200    |
+| GET    | `/assignments?courseId=2` | 🔓   | Assignment milik satu course                  | 200    |
+| GET    | `/assignments/:id`        | 🔓   | Satu assignment                               | 200    |
+| POST   | `/assignments`            | 🔒   | Tambah assignment (pemilik = user yang login) | 201    |
+| PUT    | `/assignments/:id`        | 👤   | Ganti seluruh data (keempat field wajib)      | 200    |
+| PATCH  | `/assignments/:id`        | 👤   | Ubah sebagian data                            | 200    |
+| PATCH  | `/assignments/:id/image`  | 👤   | Upload atau ganti gambar                      | 200    |
+| DELETE | `/assignments/:id`        | 👤   | Hapus assignment beserta gambarnya            | 204    |
 
-Contoh body POST / PUT assignment:
+Body POST / PUT assignment:
 
 ```json
 {
   "title": "Lab Exercise 3",
-  "deadline": "2026-12-20T23:59:00",
+  "deadline": "2026-12-30T23:59:00",
   "hours": 3,
   "courseId": 2
 }
 ```
 
-Aturan validasi:
+---
 
-| Field           | Aturan                                                                   |
-| --------------- | ------------------------------------------------------------------------ |
-| `title`         | teks, 1–150 karakter (spasi di awal/akhir dibuang)                       |
-| `deadline`      | tanggal yang valid, misalnya `"2026-12-20"` atau `"2026-12-20T23:59:00"` |
-| `hours`         | bilangan bulat, minimal 1                                                |
-| `courseId`      | bilangan bulat positif, dan course-nya harus ada                         |
-| `name` (course) | teks, 1–100 karakter, tidak boleh sama dengan course lain                |
+## Upload gambar
+
+`PATCH /api/assignments/:id/image` menerima **`multipart/form-data`** dengan satu field bernama **`image`**.
+
+- Format yang diterima: **JPG, PNG, WEBP**. Ukuran maksimal **2 MB**.
+- File disimpan di folder `uploads/` dengan nama unik (misalnya `1797761239758-721602900.png`), dan namanya disimpan di kolom `image`.
+- Gambar bisa dibuka lewat `http://localhost:3000/uploads/<nama file>`.
+
+Siklus file:
+
+| Kejadian                                                                              | Yang dilakukan server                                                  |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Gambar diganti dengan yang baru                                                       | gambar **lama** dihapus dari disk setelah database berhasil diperbarui |
+| Gagal setelah file tersimpan (bukan pemilik, id tidak ada, atau query database gagal) | gambar **baru** yang barusan diunggah dihapus lagi                     |
+| Assignment dihapus                                                                    | gambarnya ikut dihapus dari disk                                       |
+| File bukan gambar, terlalu besar, atau nama field salah                               | ditolak dengan `400`                                                   |
+
+Contoh dengan curl:
+
+```bash
+curl -X PATCH http://localhost:3000/api/assignments/1/image \
+  -H "Authorization: Bearer <token>" \
+  -F "image=@foto.png"
+```
+
+---
+
+## Welcome email
+
+Setelah register berhasil, server mengirim email "Welcome to Assignment Reminder!" ke alamat user. Karena memakai **Mailtrap Sandbox**, email tidak benar-benar terkirim ke alamat tersebut, tapi tertangkap dan bisa dilihat di inbox Mailtrap.
+
+- Konfigurasi SMTP diambil dari `.env` (`MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`, `MAIL_FROM`).
+- Email dikirim **di belakang layar**, jadi response register tidak menunggu email terkirim.
+- Kalau pengiriman gagal (misalnya kredensial salah atau Mailtrap tidak bisa dihubungi), error hanya dicatat di terminal. **Register tetap berhasil dan server tidak crash.**
 
 ---
 
 ## Format response dan status code
 
-Semua response memakai bentuk yang sama.
-
-**Berhasil:**
-
 ```json
 {
   "success": true,
-  "message": "Assignment created successfully",
-  "data": {
-    "id": 22,
-    "title": "Lab Exercise 3",
-    "course": { "id": 2, "name": "Calculus" }
-  }
+  "message": "Login successful",
+  "data": { "token": "eyJhbGci..." }
 }
 ```
-
-**Gagal validasi:**
 
 ```json
-{
-  "success": false,
-  "message": "Invalid input",
-  "errors": [{ "field": "hours", "message": "Hours must be at least 1" }]
-}
+{ "success": false, "message": "You are not allowed to modify this assignment" }
 ```
 
-| Status                    | Kapan                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| 200 OK                    | GET, PUT, PATCH berhasil                                                                         |
-| 201 Created               | POST berhasil                                                                                    |
-| 204 No Content            | DELETE berhasil (tanpa body)                                                                     |
-| 400 Bad Request           | input tidak valid, ID bukan angka, JSON rusak, atau `courseId` menunjuk ke course yang tidak ada |
-| 404 Not Found             | data tidak ditemukan, atau route tidak ada                                                       |
-| 409 Conflict              | nama course sudah dipakai (Prisma `P2002`)                                                       |
-| 500 Internal Server Error | error tak terduga (detailnya dicetak di terminal server)                                         |
-
-Semua error ditangani di satu tempat, yaitu `src/middlewares/errorHandler.js`. Setiap controller memakai `try...catch` dan meneruskan error ke sana dengan `next(error)`.
+| Status                    | Kapan                                                               |
+| ------------------------- | ------------------------------------------------------------------- |
+| 200 OK                    | GET, PUT, PATCH, login berhasil                                     |
+| 201 Created               | register, POST berhasil                                             |
+| 204 No Content            | DELETE berhasil                                                     |
+| 400 Bad Request           | input tidak valid, JSON rusak, file bukan gambar atau terlalu besar |
+| 401 Unauthorized          | token hilang, tidak sah, kedaluwarsa, atau login gagal              |
+| 403 Forbidden             | mengubah atau menghapus data milik user lain                        |
+| 404 Not Found             | data atau route tidak ditemukan                                     |
+| 409 Conflict              | email atau nama course sudah dipakai                                |
+| 429 Too Many Requests     | terlalu banyak percobaan login/register gagal                       |
+| 500 Internal Server Error | error tak terduga                                                   |
 
 ---
 
 ## Testing dengan Postman
 
-File `postman_collection.json` berisi **33 request** (skenario positif dan negatif) dengan tes otomatis yang memeriksa status code dan isi response.
+File `postman_collection.json` berisi **36 request** (skenario positif dan negatif) dengan **77 tes otomatis**, dalam 5 folder yang dijalankan berurutan:
 
-1. Buka Postman → **Import** → pilih `postman_collection.json`.
-2. Pastikan variabel `baseUrl` di collection sesuai server (default `http://localhost:3000/api`).
-3. Pastikan sudah menjalankan `npx prisma db seed` (tes nama kembar memakai course `Calculus` dari seed).
-4. Klik kanan collection → **Run collection** → **Run**.
+1. **Auth:** register dua user (A dan B), email kembar, input tidak valid, password salah, login (token disimpan otomatis), dan `/auth/me` dengan dan tanpa token.
+2. **Courses:** route yang dilindungi, dengan dan tanpa token.
+3. **Assignments dan ownership:** user B mencoba mengubah dan menghapus milik user A (403).
+4. **Image upload:** upload, ganti gambar, file bukan gambar, tanpa file, bukan pemilik, dan pengecekan bahwa gambar lama terhapus dari disk.
+5. **Cleanup:** menghapus data uji beserta gambarnya.
 
-Collection ini membuat datanya sendiri lalu menghapusnya lagi di akhir, jadi aman dijalankan berulang kali.
+Cara menjalankan:
+
+1. Import `postman_collection.json` ke Postman.
+2. Buka **Settings → General → Working directory**, lalu pilih folder proyek ini, supaya Postman menemukan file contoh di folder `postman/`.
+3. Pastikan variabel `baseUrl` dan `fileUrl` di koleksi sesuai port server.
+4. Jalankan dengan **Run collection**.
+
+Email user uji dibuat dari waktu saat itu, jadi koleksi bisa dijalankan berulang kali. Setiap run menghasilkan 4 percobaan gagal yang disengaja, sehingga setelah 2 run berturut-turut rate limiter akan aktif (429). Restart server untuk mengembalikan hitungannya ke 0.
 
 ---
 
-## Frontend
+## Catatan
 
-Folder `frontend/` berisi website Assignment Reminder dari Mini Project 1 yang sekarang terhubung ke API ini.
-
-| File                | Tugas                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------- |
-| `src/data/api.js`   | pembungkus `fetch`: mengirim request, membaca JSON, mengubah response gagal menjadi `Error` |
-| `src/data/state.js` | fungsi-fungsi data (ambil, tambah, ubah, hapus) yang memanggil API                          |
-| `src/ui/render.js`  | menampilkan daftar tugas dan mengisi dropdown mata kuliah                                   |
-| `src/app.js`        | mengatur form, tombol, pencarian, loading state, dan error state                            |
-
-- **Loading state:** selama request berjalan, muncul teks "Memuat data..." atau "Menyimpan...", dan tombol di-disable.
-- **Error state:** kalau server mati, muncul pesan "Tidak bisa terhubung ke server". Kalau input ditolak API, pesan validasinya ditampilkan di bawah form.
-- **CORS:** frontend berjalan di port 5500 (Live Server), sedangkan API di port 3000. Backend mengizinkannya lewat `app.use(cors())`.
+Folder `frontend/` adalah website dari Mini Project 1 dan 2. Fitur menampilkan daftar tugas tetap berjalan, tapi menambah, mengubah, dan menghapus tugas dari website belum mengirim token, sehingga ditolak dengan 401. Integrasi frontend dengan login tidak termasuk ruang lingkup Mini Project 3.
